@@ -18,6 +18,12 @@ Open [http://localhost:3000](http://localhost:3000) with your browser to see the
 
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 
+## Simulación de la lavadora
+
+Ejecuta la [migración de Supabase](supabase/migrations/20261202000000_wash_cycle_and_errors.sql) en la base de datos del proyecto. Usa el editor SQL de Supabase si el proyecto no se gestiona con el CLI. La tabla `public."wash-machine"` debe seguir publicando actualizaciones en Realtime.
+
+Abre `/manager` para iniciar, pausar o reanudar un ciclo y publicar o quitar errores. Si publicas un error durante el lavado, el ciclo se pausa. Tras quitar el error, puedes reanudarlo desde el manager. Abre `/panel` para ver la cuenta regresiva o el aviso de error. El botón del candado en el panel activa y desactiva el seguro infantil.
+
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
 ## Learn More

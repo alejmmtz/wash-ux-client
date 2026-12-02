@@ -30,6 +30,12 @@ export enum Centrifuge {
   super = 1400,
 }
 
+export type WashError = {
+  code: string;
+  title: string;
+  message: string;
+};
+
 export type WashUIType = {
   id: number;
   estimatedCycleDuration: number;
@@ -38,4 +44,8 @@ export type WashUIType = {
   dirtiness: Dirtiness;
   kidsSafe: boolean;
   machineState: MachineState;
+  supportsSimulation: boolean;
+  cycleEndsAt: string | null;
+  pausedSeconds: number | null;
+  activeError: WashError | null;
 };

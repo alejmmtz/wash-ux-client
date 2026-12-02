@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { supabase } from "@/lib/supabase";
+import { useState } from "react";
+import { useWashMachine } from "@/lib/use-wash-machine";
+import { useWashSounds } from "@/lib/use-wash-sounds";
+import { formatCountdown } from "@/lib/wash-machine";
 import {
   Centrifuge,
   Dirtiness,
@@ -41,12 +43,14 @@ function formatDuration(totalMinutes: number): string {
 }
 
 function getMachineStateLabel(state: MachineState): string {
-  switch (state) {
-    case MachineState.detenida:
-      return "Ciclo Detenido";
-    default:
-      return String(state);
-  }
+  return {
+    [MachineState.apagada]: "Apagada",
+    [MachineState.esperando]: "En espera",
+    [MachineState.ejecucion]: "En ejecución",
+    [MachineState.pausada]: "En pausa",
+    [MachineState.finalizada]: "Ciclo finalizado",
+    [MachineState.detenida]: "Ciclo detenido",
+  }[state];
 }
 
 function getDirtinessLevel(dirtiness: Dirtiness): number {
@@ -152,113 +156,50 @@ export default function WashPanelClient({
 }: {
   initialData: WashUIType;
 }) {
-  const [washMachine, setWashMachine] = useState<WashUIType>(initialData);
+  const { machine: washMachine, seconds, expired, pending, updateError, updateMachine } = useWashMachine(initialData, "panel");
+  const playSelectionSound = useWashSounds(washMachine);
   const [savedCycle, setSavedCycle] = useState(false);
   const [ecoDrum, setEcoDrum] = useState(false);
+  const disabled = washMachine.kidsSafe || pending;
 
-  useEffect(() => {
-    const channel = supabase
-      .channel(`wash-machine-${initialData.id}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "UPDATE",
-          schema: "public",
-          table: "wash-machine",
-          filter: `id=eq.${initialData.id}`,
-        },
-        (payload) => {
-          const row = payload.new as Record<string, unknown>;
-          setWashMachine((prev) => ({
-            ...prev,
-            estimatedCycleDuration:
-              typeof row.estimated_cycle_duration === "number"
-                ? row.estimated_cycle_duration
-                : prev.estimatedCycleDuration,
-            temperature:
-              typeof row.temperature === "number"
-                ? (row.temperature as Temperature)
-                : prev.temperature,
-            centrifuge:
-              typeof row.centrifuge === "number"
-                ? (row.centrifuge as Centrifuge)
-                : prev.centrifuge,
-            dirtiness:
-              typeof row.dirtiness === "string"
-                ? (row.dirtiness as Dirtiness)
-                : prev.dirtiness,
-            kidsSafe:
-              typeof row.kids_safe === "boolean"
-                ? row.kids_safe
-                : prev.kidsSafe,
-            machineState:
-              typeof row.machine_state === "string"
-                ? (row.machine_state as MachineState)
-                : prev.machineState,
-          }));
-        },
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [initialData.id]);
-
-  async function updateMachine(
-    partialUi: Partial<WashUIType>,
-    partialDb: Record<string, unknown>,
-  ) {
-    setWashMachine((prev) => ({ ...prev, ...partialUi }));
-
-    const { error } = await supabase
-      .from("wash-machine")
-      .update(partialDb)
-      .eq("id", washMachine.id);
-
-    if (error) {
-      console.error("Error actualizando wash-machine:", error);
-    }
-  }
-
-  function handleToggleKidsSafe() {
-    const next = !washMachine.kidsSafe;
-    void updateMachine({ kidsSafe: next }, { kids_safe: next });
+  if (washMachine.machineState === MachineState.apagada) {
+    return <div className="absolute inset-0 bg-black" />;
   }
 
   function handleCycleTemperature() {
-    const nextTemp = getNextInCycle(TEMPERATURES, washMachine.temperature);
-    void updateMachine({ temperature: nextTemp }, { temperature: nextTemp });
+    const temperature = getNextInCycle(TEMPERATURES, washMachine.temperature);
+    void updateMachine({ temperature }, { panel: "controls" });
   }
 
   function handleCycleCentrifuge() {
-    const nextCentrifuge = getNextInCycle(CENTRIFUGES, washMachine.centrifuge);
-    void updateMachine(
-      { centrifuge: nextCentrifuge },
-      { centrifuge: nextCentrifuge },
-    );
+    const centrifuge = getNextInCycle(CENTRIFUGES, washMachine.centrifuge);
+    void updateMachine({ centrifuge }, { panel: "controls" });
   }
 
   function handleCycleDirtiness() {
-    const nextDirtiness = getNextInCycle(DIRTINESS_LIST, washMachine.dirtiness);
-    void updateMachine(
-      { dirtiness: nextDirtiness },
-      { dirtiness: nextDirtiness },
-    );
+    const dirtiness = getNextInCycle(DIRTINESS_LIST, washMachine.dirtiness);
+    void updateMachine({ dirtiness }, { panel: "controls" });
   }
 
   function handleAddExtraMinutes() {
-    const nextDuration = washMachine.estimatedCycleDuration + 10;
-    void updateMachine(
-      { estimatedCycleDuration: nextDuration },
-      { estimated_cycle_duration: nextDuration },
-    );
+    const patch: Record<string, unknown> = {
+      estimated_cycle_duration: washMachine.estimatedCycleDuration + 10,
+    };
+    if (washMachine.machineState === MachineState.ejecucion && washMachine.cycleEndsAt) {
+      const deadline = Date.parse(washMachine.cycleEndsAt);
+      if (deadline <= Date.now()) return;
+      patch.cycle_ends_at = new Date(deadline + 600_000).toISOString();
+    } else if (washMachine.machineState === MachineState.pausada && washMachine.pausedSeconds !== null) {
+      patch.paused_seconds = washMachine.pausedSeconds + 600;
+    }
+    void updateMachine(patch, { panel: "controls", cycle: true, duration: true });
   }
 
-  const cycleDurationFormat = formatDuration(
-    washMachine.estimatedCycleDuration,
-  );
-  const stateLabel = getMachineStateLabel(washMachine.machineState);
+  const showingCountdown = washMachine.cycleEndsAt !== null || washMachine.pausedSeconds !== null || washMachine.machineState === MachineState.finalizada;
+  const cycleDurationFormat = showingCountdown
+    ? seconds === null ? "—" : formatCountdown(seconds)
+    : formatDuration(washMachine.estimatedCycleDuration);
+  const stateLabel = getMachineStateLabel(expired ? MachineState.finalizada : washMachine.machineState);
 
   const formattedDirtiness =
     washMachine.dirtiness.charAt(0).toUpperCase() +
@@ -269,15 +210,34 @@ export default function WashPanelClient({
   const dirtinessBars = getDirtinessLevel(washMachine.dirtiness);
   const tempNames = getTempNames(washMachine.temperature);
 
+  if (washMachine.activeError) {
+    const { code, title, message } = washMachine.activeError;
+    return (
+      <section role="alert" aria-labelledby="washer-error-title" className="wash-error-screen">
+        <div className="wash-error-content">
+          <p className="wash-error-label">Error de lavadora</p>
+          <div className="wash-error-code"><span className="sr-only">Código </span>{code}</div>
+          <div className="wash-error-copy">
+            <h1 id="washer-error-title">{title}</h1>
+            <p>{message}</p>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <div className="w-full h-full min-h-0 min-w-0 bg-panel border border-(--marco) rounded-2xl flex flex-col justify-between overflow-hidden">
+      {updateError && <p role="alert" className="shrink-0 px-3 py-1.5 text-xs text-[#ffb29b]">{updateError}</p>}
       {/* Top Section */}
       <div className="flex-1 min-h-0 min-w-0 grid grid-cols-12 divide-x divide-(--marco) overflow-hidden">
         {/* Left Section: Seguro para niños */}
         <button
           type="button"
-          onClick={handleToggleKidsSafe}
-          className="relative col-span-2 min-w-0 min-h-0 flex flex-col items-center justify-center p-2 sm:p-4 text-center overflow-hidden cursor-pointer"
+          disabled={pending}
+          aria-pressed={washMachine.kidsSafe}
+          onClick={() => void updateMachine({ kids_safe: !washMachine.kidsSafe }, { panel: "kids-safe" })}
+          className="relative col-span-2 min-w-0 min-h-0 flex flex-col items-center justify-center p-2 sm:p-4 text-center overflow-hidden cursor-pointer disabled:cursor-default"
         >
           <div
             className="w-5 h-5 sm:w-6 sm:h-6 shrink-0 bg-text"
@@ -311,11 +271,12 @@ export default function WashPanelClient({
           {/* Timer Section */}
           <button
             type="button"
+            disabled={disabled}
             onClick={handleAddExtraMinutes}
-            className="flex flex-col justify-between px-3 py-1.5 sm:px-4 sm:py-3 min-w-0 overflow-hidden text-left cursor-pointer"
+            className="flex flex-col justify-between px-3 py-1.5 sm:px-4 sm:py-3 min-w-0 overflow-hidden text-left cursor-pointer disabled:cursor-default"
           >
             <div className="flex items-center justify-between gap-2 w-full text-[10px] sm:text-xs tracking-wide text-text">
-              <span className="truncate">Duración Estimada</span>
+              <span className="truncate">{showingCountdown ? "Tiempo restante" : "Duración estimada"}</span>
               <span className="truncate shrink-0 capitalize">{stateLabel}</span>
             </div>
             <div className="flex items-center pt-1 sm:pt-2">
@@ -328,8 +289,9 @@ export default function WashPanelClient({
           {/* Temp Section */}
           <button
             type="button"
+            disabled={disabled}
             onClick={handleCycleTemperature}
-            className="flex items-center gap-3 sm:gap-4 px-3 py-1.5 sm:px-6 sm:py-2.5 min-h-0 min-w-0 overflow-hidden text-left cursor-pointer"
+            className="flex items-center gap-3 sm:gap-4 px-3 py-1.5 sm:px-6 sm:py-2.5 min-h-0 min-w-0 overflow-hidden text-left cursor-pointer disabled:cursor-default"
           >
             <div
               className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 bg-text"
@@ -362,8 +324,9 @@ export default function WashPanelClient({
           {/* Centrifuge Section */}
           <button
             type="button"
+            disabled={disabled}
             onClick={handleCycleCentrifuge}
-            className="flex items-center gap-3 sm:gap-4 px-3 py-1.5 sm:px-6 sm:py-2.5 min-h-0 min-w-0 overflow-hidden text-left cursor-pointer"
+            className="flex items-center gap-3 sm:gap-4 px-3 py-1.5 sm:px-6 sm:py-2.5 min-h-0 min-w-0 overflow-hidden text-left cursor-pointer disabled:cursor-default"
           >
             <div
               className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 bg-text"
@@ -396,8 +359,9 @@ export default function WashPanelClient({
           {/* Dirtiness Section */}
           <button
             type="button"
+            disabled={disabled}
             onClick={handleCycleDirtiness}
-            className="flex items-center gap-3 sm:gap-4 px-3 py-1.5 sm:px-6 sm:py-2.5 min-h-0 min-w-0 overflow-hidden text-left cursor-pointer"
+            className="flex items-center gap-3 sm:gap-4 px-3 py-1.5 sm:px-6 sm:py-2.5 min-h-0 min-w-0 overflow-hidden text-left cursor-pointer disabled:cursor-default"
           >
             <div
               className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 bg-text"
@@ -432,8 +396,12 @@ export default function WashPanelClient({
         <div className="col-span-3 min-w-0 min-h-0 grid grid-rows-2 divide-y divide-(--marco) overflow-hidden">
           <button
             type="button"
-            onClick={() => setSavedCycle((prev) => !prev)}
-            className="relative min-h-0 min-w-0 flex flex-col items-center justify-center gap-1.5 p-2 sm:p-4 text-center overflow-hidden cursor-pointer"
+            disabled={disabled}
+            onClick={() => {
+              setSavedCycle((prev) => !prev);
+              playSelectionSound();
+            }}
+            className="relative min-h-0 min-w-0 flex flex-col items-center justify-center gap-1.5 p-2 sm:p-4 text-center overflow-hidden cursor-pointer disabled:cursor-default"
           >
             <span
               className={`absolute top-4 left-4 w-2 h-2 shrink-0 rounded-xs ${
@@ -449,8 +417,12 @@ export default function WashPanelClient({
 
           <button
             type="button"
-            onClick={() => setEcoDrum((prev) => !prev)}
-            className="relative min-h-0 min-w-0 flex flex-col items-center justify-center gap-1.5 p-2 sm:p-4 text-center overflow-hidden cursor-pointer"
+            disabled={disabled}
+            onClick={() => {
+              setEcoDrum((prev) => !prev);
+              playSelectionSound();
+            }}
+            className="relative min-h-0 min-w-0 flex flex-col items-center justify-center gap-1.5 p-2 sm:p-4 text-center overflow-hidden cursor-pointer disabled:cursor-default"
           >
             <span
               className={`absolute top-4 left-4 w-2 h-2 shrink-0 rounded-xs ${
@@ -471,19 +443,11 @@ export default function WashPanelClient({
       <div className="shrink-0 grid grid-cols-3 border-t border-(--marco) divide-x divide-(--marco) bg-panel overflow-hidden">
         <button
           type="button"
+          disabled={disabled}
           onClick={() =>
-            void updateMachine(
-              {
-                temperature: Temperature.caliente,
-                dirtiness: Dirtiness.intensa,
-              },
-              {
-                temperature: Temperature.caliente,
-                dirtiness: Dirtiness.intensa,
-              },
-            )
+            void updateMachine({ temperature: Temperature.caliente, dirtiness: Dirtiness.intensa }, { panel: "controls" })
           }
-          className="min-w-0 flex flex-col items-center justify-center py-1.5 px-2 sm:py-2.5 sm:px-4 text-center overflow-hidden cursor-pointer"
+          className="min-w-0 flex flex-col items-center justify-center py-1.5 px-2 sm:py-2.5 sm:px-4 text-center overflow-hidden cursor-pointer disabled:cursor-default"
         >
           <span className="text-[10px] sm:text-xs leading-tight text-text font-normal truncate max-w-full">
             Limpieza de tambor
@@ -495,13 +459,11 @@ export default function WashPanelClient({
 
         <button
           type="button"
+          disabled={disabled}
           onClick={() =>
-            void updateMachine(
-              { temperature: Temperature.caliente },
-              { temperature: Temperature.caliente },
-            )
+            void updateMachine({ temperature: Temperature.caliente }, { panel: "controls" })
           }
-          className="min-w-0 flex flex-col items-center justify-center py-1.5 px-2 sm:py-2.5 sm:px-4 text-center overflow-hidden cursor-pointer"
+          className="min-w-0 flex flex-col items-center justify-center py-1.5 px-2 sm:py-2.5 sm:px-4 text-center overflow-hidden cursor-pointer disabled:cursor-default"
         >
           <span className="text-[10px] sm:text-xs leading-tight text-text font-normal truncate max-w-full">
             Vapor
@@ -513,8 +475,9 @@ export default function WashPanelClient({
 
         <button
           type="button"
+          disabled={disabled}
           onClick={handleCycleCentrifuge}
-          className="min-w-0 flex flex-col items-center justify-center py-1.5 px-2 sm:py-2.5 sm:px-4 text-center overflow-hidden cursor-pointer"
+          className="min-w-0 flex flex-col items-center justify-center py-1.5 px-2 sm:py-2.5 sm:px-4 text-center overflow-hidden cursor-pointer disabled:cursor-default"
         >
           <span className="text-[10px] sm:text-xs leading-tight text-text font-normal truncate max-w-full">
             Centrifugado extra

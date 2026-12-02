@@ -1,46 +1,28 @@
 import { Suspense } from "react";
-import { supabase } from "@/lib/supabase";
-import { type WashUIType } from "../type/WashUI";
+import { readWashMachine } from "@/lib/wash-machine";
+import { connection } from "next/server";
 import { notFound } from "next/navigation";
 import WashManagerClient from "./WashManager";
 
-function PanelSkeleton() {
+function ManagerSkeleton() {
   return (
     <div className="w-full h-full min-h-0 min-w-0 bg-panel border border-(--marco) rounded-2xl flex items-center justify-center"></div>
   );
 }
 
-async function PanelContent() {
-  const { data, error } = await supabase
-    .from("wash-machine")
-    .select(
-      `
-    id,
-    estimatedCycleDuration:estimated_cycle_duration,
-    temperature,
-    centrifuge,
-    dirtiness,
-    kidsSafe:kids_safe,
-    machineState:machine_state
-  `,
-    )
-    .eq("id", 1)
-    .single();
-
-  if (error || !data) {
-    notFound();
-  }
-
-  const washMachine: WashUIType = data;
+async function ManagerContent() {
+  await connection();
+  const washMachine = await readWashMachine(1);
+  if (!washMachine) notFound();
 
   return <WashManagerClient initialData={washMachine} />;
 }
 
-export default function Panel() {
+export default function Manager() {
   return (
-    <main className="h-dvh w-dvw bg-bggray text-white flex items-center justify-center p-1.5 sm:p-2 select-none overflow-hidden">
-      <Suspense fallback={<PanelSkeleton />}>
-        <PanelContent />
+    <main className="min-h-dvh bg-bggray text-white px-4 py-6 sm:px-8 sm:py-10">
+      <Suspense fallback={<ManagerSkeleton />}>
+        <ManagerContent />
       </Suspense>
     </main>
   );

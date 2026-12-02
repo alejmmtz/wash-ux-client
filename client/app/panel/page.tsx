@@ -1,6 +1,6 @@
 import { Suspense } from "react";
-import { supabase } from "@/lib/supabase";
-import { type WashUIType } from "../type/WashUI";
+import { readWashMachine } from "@/lib/wash-machine";
+import { connection } from "next/server";
 import { notFound } from "next/navigation";
 import WashPanelClient from "./WashPanel";
 
@@ -11,34 +11,16 @@ function PanelSkeleton() {
 }
 
 async function PanelContent() {
-  const { data, error } = await supabase
-    .from("wash-machine")
-    .select(
-      `
-    id,
-    estimatedCycleDuration:estimated_cycle_duration,
-    temperature,
-    centrifuge,
-    dirtiness,
-    kidsSafe:kids_safe,
-    machineState:machine_state
-  `,
-    )
-    .eq("id", 1)
-    .single();
-
-  if (error || !data) {
-    notFound();
-  }
-
-  const washMachine: WashUIType = data;
+  await connection();
+  const washMachine = await readWashMachine(1);
+  if (!washMachine) notFound();
 
   return <WashPanelClient initialData={washMachine} />;
 }
 
 export default function Panel() {
   return (
-    <main className="h-dvh w-dvw bg-bggray text-white flex items-center justify-center p-1.5 sm:p-2 select-none overflow-hidden">
+    <main className="relative h-dvh w-dvw bg-bggray text-white flex items-center justify-center p-1.5 sm:p-2 select-none overflow-hidden">
       <Suspense fallback={<PanelSkeleton />}>
         <PanelContent />
       </Suspense>
